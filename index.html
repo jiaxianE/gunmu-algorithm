@@ -122,13 +122,8 @@ button.pri:hover{background:#fff}
     <div class="row full">
       <button id="play" class="pri" style="flex:1">播放</button>
       <button id="saveMosaic" style="flex:none">存重排图</button>
+      <button id="save" style="flex:none">存终帧</button>
     </div>
-
-    <div class="row full">
-      <button id="save" style="flex:1">存终帧</button>
-      <button id="revBtn" style="flex:1">上传重排图还原</button>
-    </div>
-    <input type="file" id="revFile" accept="image/*" multiple hidden>
 
     <div class="bar full"><i id="prog"></i></div>
     <p class="tip full" id="tip">调「贴合强度」越大，像素越不愿意跑远：画面更连贯，但越不像目标图。</p>
@@ -335,8 +330,6 @@ let srcRGBA = null, tgtRGBA = null;
 let colorTex = null, posTex = null, idTex = [], fbo = [], idBuf = null, idU32 = null;
 let img = null, imgW = 0, imgH = 0, crop = {cx:0, cy:0, s:0};
 let targetImg = null, assign = null, simElapsed = 0;
-let rev = false, revKey = null, fwdSaved = null;
-const effTarget = () => revKey || targetImg;
 
 /* ---------- 颜色 ---------- */
 const toLin = c => c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
@@ -530,12 +523,8 @@ function inherit(prev, prevR, Rk, srcK, tgtK){
 }
 function startSolve(){
   const steps = [];
-  if(rev){
-    steps.push(S.RES);
-  }else{
-    let r = S.RES;
-    while(r >= 24){ steps.unshift(r); r = Math.floor(r / 2); }
-  }
+  let r = S.RES;
+  while(r >= 24){ steps.unshift(r); r = Math.floor(r / 2); }
   SOLVE.steps = steps;
   SOLVE.li = 0; SOLVE.prev = null; SOLVE.prevR = 0; SOLVE.done = false; SOLVE.levels = {};
   buildLevel(0);
@@ -575,7 +564,7 @@ function buildLevel(li){
   }
   SOLVE.levels[li] = {R:Rk, nk, src:srcK, tgt:tgtK, assign:as};
   SOLVE.gen = 0;
-  SOLVE.gens = rev ? 8 : Math.max(24, Math.round(PER_CELL[Math.min(li, 3)] / 8));
+  SOLVE.gens = Math.max(24, Math.round(PER_CELL[Math.min(li, 3)] / 8));
   SOLVE.perGen = 8 * nk;
   SOLVE.t = 0;
   SOLVE.md = Rk * 0.5;
@@ -669,14 +658,13 @@ function resetParticles(){
 
 /* ---------- 构建 ---------- */
 function rebuild(){
-  if(!effTarget()) return;
+  if(!targetImg) return;
   const RES = S.RES;
   N = RES * RES;
 
   const sc = document.createElement('canvas'); sc.width = sc.height = RES;
   const sctx = sc.getContext('2d', {willReadFrequently: true});
   sctx.fillStyle = '#fff'; sctx.fillRect(0, 0, RES, RES);
-  sctx.imageSmoothingEnabled = !rev;
   if(img && crop.s > 0) sctx.drawImage(img, crop.cx - crop.s / 2, crop.cy - crop.s / 2, crop.s, crop.s, 0, 0, RES, RES);
   else paintDemo(sctx, RES);
   srcRGBA = sctx.getImageData(0, 0, RES, RES).data;
@@ -684,7 +672,7 @@ function rebuild(){
 
   const tc = document.createElement('canvas'); tc.width = tc.height = RES;
   const tctx = tc.getContext('2d', {willReadFrequently: true});
-  tctx.drawImage(effTarget(), 0, 0, RES, RES);
+  tctx.drawImage(targetImg, 0, 0, RES, RES);
   tgtRGBA = tctx.getImageData(0, 0, RES, RES).data;
 
   if(colorTex) gl.deleteTexture(colorTex);
@@ -839,7 +827,6 @@ function gridCanvas(rgba, n){
   x.putImageData(im, 0, 0);
   return c;
 }
-const srcCanvas = () => gridCanvas(srcRGBA, S.RES);
 function mosaicCanvas(){
   const RES = S.RES, n = RES * RES, out = new Uint8Array(n * 4);
   for(let j = 0; j < n; j++){
@@ -853,48 +840,6 @@ function mosaicCanvas(){
   x.drawImage(gridCanvas(out, RES), 0, 0, s, s);
   return c;
 }
-const readImg = src => new Promise((ok, no) => {
-  const im = new Image();
-  im.onload = () => ok(im); im.onerror = () => no(new Error('图片读取失败'));
-  im.src = src;
-});
-const fileURL = f => new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(f); });
-
-function exitReverse(){
-  rev = false; revKey = null;
-  const b = document.getElementById('revBtn');
-  b.textContent = '上传重排图还原';
-  if(fwdSaved){ img = fwdSaved.img; crop = fwdSaved.crop; }
-  else { img = null; imgW = imgH = 0; crop = {cx:0, cy:0, s:0}; }
-  fwdSaved = null;
-  drawCrop(); rebuild();
-}
-async function enterReverse(files){
-  const keySrc = files[1] ? await fileURL(files[1]) : localStorage.getItem('gunmu.key');
-  if(!keySrc){ document.getElementById('tip').textContent = '本机没存过原图：请一次同时选中「重排图」和「原图」两个文件。'; return; }
-  const im = await readImg(await fileURL(files[0]));
-  revKey = await readImg(keySrc);
-  if(!rev) fwdSaved = {img, crop: {...crop}};
-  rev = true;
-  img = im; imgW = im.naturalWidth; imgH = im.naturalHeight;
-  crop = {cx: imgW / 2, cy: imgH / 2, s: Math.min(imgW, imgH)};
-  S.fadeOn = false; syncFadeUI();
-  document.getElementById('revBtn').textContent = '回到正向';
-  document.getElementById('tip').textContent = '还原模式：源＝重排图，目标＝原图。颜色逐格相同，所以能还原出原图。';
-  drawCrop(); rebuild();
-}
-const revInput = document.getElementById('revFile');
-document.getElementById('revBtn').addEventListener('click', () => {
-  if(rev){ exitReverse(); return; }
-  revInput.click();
-});
-revInput.addEventListener('change', () => {
-  const fs = [...revInput.files];
-  revInput.value = '';
-  if(!fs.length) return;
-  enterReverse(fs).catch(fail);
-});
-
 /* ---------- 主循环 ---------- */
 let lastNow = 0;
 const progEl = document.getElementById('prog');
@@ -1005,10 +950,10 @@ document.getElementById('autoColorSrc').addEventListener('click', () => {
   applySolid(oklabMean(srcRGBA, N), 'src');
 });
 document.getElementById('autoColorTgt').addEventListener('click', () => {
-  if(!effTarget()) return;
+  if(!targetImg) return;
   const c = document.createElement('canvas'); c.width = c.height = 96;
   const x = c.getContext('2d', {willReadFrequently: true});
-  x.drawImage(effTarget(), 0, 0, 96, 96);
+  x.drawImage(targetImg, 0, 0, 96, 96);
   applySolid(oklabMean(x.getImageData(0, 0, 96, 96).data, 96 * 96), 'tgt');
 });
 document.getElementById('play').addEventListener('click', () => {
@@ -1028,7 +973,6 @@ document.getElementById('save').addEventListener('click', () => {
 });
 document.getElementById('saveMosaic').addEventListener('click', () => {
   if(!assign) return;
-  if(!rev) try{ localStorage.setItem('gunmu.key', srcCanvas().toDataURL('image/png')); }catch(e){}
   download(mosaicCanvas(), '滚木-重排图.png');
 });
 
